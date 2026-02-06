@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Radio Estación P2P</title>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <style>
+        :root {
+            --neon-red: #ff3131;
+            --dark-bg: #121212;
+            --panel-bg: #1e1e1e;
+        }
+
+        body {
+            background-color: var(--dark-bg);
+            color: white;
+            font-family: 'Courier New', Courier, monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+        }
+
+        .radio-container {
+            background: var(--panel-bg);
+            padding: 30px;
+            border-radius: 20px;
+            border: 4px solid #333;
+            box-shadow: 0 0 20px rgba(0,0,0,0.5);
+            width: 90%;
+            max-width: 500px;
+            text-align: center;
+        }
+
+        .on-air-lamp {
+            background: #330000;
+            color: #555;
+            padding: 10px 20px;
+            display: inline-block;
+            font-weight: bold;
+            border-radius: 5px;
+            margin-bottom: 20px;
+            transition: all 0.3s;
+        }
+
+        .on-air-lamp.active {
+            background: var(--neon-red);
+            color: white;
+            box-shadow: 0 0 15px var(--neon-red);
+        }
+
+        .id-badge {
+            background: #000;
+            padding: 10px;
+            border: 1px dashed var(--neon-red);
+            margin: 15px 0;
+            font-size: 1.2rem;
+        }
+
+        .controls {
+            display: grid;
+            gap: 15px;
+            margin-top: 20px;
+        }
+
+        input {
+            padding: 10px;
+            background: #222;
+            border: 1px solid #444;
+            color: #0f0;
+            text-align: center;
+        }
+
+        button {
+            padding: 12px;
+            cursor: pointer;
+            background: #333;
+            color: white;
+            border: none;
+            font-weight: bold;
+            text-transform: uppercase;
+        }
+
+        button:hover { background: #444; }
+        .btn-connect { background: #0066cc; }
+        .btn-connect:hover { background: #0088ff; }
+
+        #status { color: #888; font-size: 0.8rem; margin-top: 10px; }
+        
+        .station-list {
+            margin-top: 20px;
+            text-align: left;
+            font-size: 0.9rem;
+            max-height: 150px;
+            overflow-y: auto;
+            border-top: 1px solid #333;
+            padding-top: 10px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="radio-container">
+        <div id="air-lamp" class="on-air-lamp">OFF AIR</div>
+        
+        <div class="id-badge">
+            FRECUENCIA (TU ID): <br>
+            <strong id="my-id">Cargando...</strong>
+        </div>
+
+        <div class="controls">
+            <input type="text" id="remote-id" placeholder="ID de otra estación">
+            <button class="btn-connect" onclick="conectarAEstacion()">Sintonizar Estación</button>
+            <button id="toggle-mic" onclick="toggleMic()">Silenciar Micrófono</button>
+        </div>
+
+        <div id="status">Listo para transmitir</div>
+
+        <div class="station-list" id="station-list">
+            Estaciones conectadas (0/10):
+        </div>
+    </div>
+
+    <div id="audio-containers"></div>
+
+    <script>
+        let peer = new Peer();
+        let myStream;
+        let peersConectados = {}; // Guardar las llamadas activas
+
+        const airLamp = document.getElementById('air-lamp');
+        const myIdDisplay = document.getElementById('my-id');
+        const statusDisplay = document.getElementById('status');
+        const stationList = document.getElementById('station-list');
+
+        // Obtener micrófono al iniciar
+        navigator.mediaDevices.getUserMedia({ audio: true })
+            .then(stream => {
+                myStream = stream;
+                airLamp.classList.add('active');
+                airLamp.innerText = "ON AIR";
+                statusDisplay.innerText = "Micrófono activo. Comparte tu ID.";
+            })
+            .catch(err => {
+                statusDisplay.innerText = "Error: Permite el acceso al micro.";
+                console.error(err);
+            });
+
+        // Al abrir el puerto Peer
+        peer.on('open', (id) => {
+            myIdDisplay.innerText = id;
+        });
+
+        // ESCUCHAR llamadas entrantes (Cuando otros se conectan a ti)
+        peer.on('call', (call) => {
+            call.answer(myStream); // Enviamos nuestra voz
+            gestionarLlamada(call);
+        });
+
+        // Función para conectar a otra persona
+        function conectarAEstacion() {
+            const remoteId = document.getElementById('remote-id').value;
+            if (!remoteId || peersConectados[remoteId]) return;
+
+            statusDisplay.innerText = "Sintonizando...";
+            const call = peer.call(remoteId, myStream);
+            gestionarLlamada(call);
+        }
+
+        function gestionarLlamada(call) {
+            call.on('stream', (remoteStream) => {
+                if (!peersConectados[call.peer]) {
+                    agregarAudioNode(call.peer, remoteStream);
+                    peersConectados[call.peer] = call;
+                    actualizarLista();
+                }
+            });
+
+            call.on('close', () => {
+                eliminarAudioNode(call.peer);
+            });
+        }
+
+        function agregarAudioNode(peerId, stream) {
+            if (document.getElementById(`audio-${peerId}`)) return;
+            
+            const audio = document.createElement('audio');
+            audio.id = `audio-${peerId}`;
+            audio.srcObject = stream;
+            audio.autoplay = true;
+            document.getElementById('audio-containers').appendChild(audio);
+        }
+
+        function eliminarAudioNode(peerId) {
+            const node = document.getElementById(`audio-${peerId}`);
+            if (node) node.remove();
+            delete peersConectados[peerId];
+            actualizarLista();
+        }
+
+        function actualizarLista() {
+            const count = Object.keys(peersConectados).length;
+            stationList.innerHTML = `Estaciones conectadas (${count}/10):<br>` + 
+                                   Object.keys(peersConectados).join('<br>');
+        }
+
+        function toggleMic() {
+            const enabled = myStream.getAudioTracks()[0].enabled;
+            myStream.getAudioTracks()[0].enabled = !enabled;
+            const btn = document.getElementById('toggle-mic');
+            
+            if (enabled) {
+                btn.innerText = "Activar Micrófono";
+                airLamp.classList.remove('active');
+                airLamp.innerText = "MUTE";
+            } else {
+                btn.innerText = "Silenciar Micrófono";
+                airLamp.classList.add('active');
+                airLamp.innerText = "ON AIR";
+            }
+        }
+    </script>
+</body>
+</html>
